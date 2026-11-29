@@ -1411,13 +1411,19 @@ impl PhysicalDeviceProperties {
             max_mesh_multiview_view_count = m.max_mesh_multiview_view_count;
         }
 
+        // Some drivers (the gfxstream guest driver in Android emulator images
+        // for API 29-31) leave these properties zeroed. Zero is never a real
+        // limit, and taking it would make every buffer fail validation, so
+        // read it as "not reported".
         let max_memory_allocation_size = self
             .maintenance_3
             .map(|maintenance_3| maintenance_3.max_memory_allocation_size)
+            .filter(|&size| size != 0)
             .unwrap_or(u64::MAX);
         let max_buffer_size = self
             .maintenance_4
             .map(|maintenance_4| maintenance_4.max_buffer_size)
+            .filter(|&size| size != 0)
             .unwrap_or(u64::MAX);
         let max_buffer_size = max_buffer_size.min(max_memory_allocation_size);
 
