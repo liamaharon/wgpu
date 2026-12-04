@@ -189,7 +189,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         // framebuffers may go. Keep the ones used in the last
         // `FRAMEBUFFER_RETENTION` recordings: re-creating every framebuffer
         // each frame costs milliseconds on some drivers (PowerVR GE8320:
-        // ~10 ms/frame in `vkDestroyFramebuffer`).
+        // ~10 ms/frame creating and destroying them).
         let oldest_kept = self.recordings.saturating_sub(super::FRAMEBUFFER_RETENTION);
         let device = &self.device;
         self.framebuffers.retain(|_, &mut (framebuffer, last_used)| {
