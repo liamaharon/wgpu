@@ -1466,6 +1466,12 @@ fn get_unexpected_err(_err: vk::Result) -> crate::DeviceError {
     #[cfg(feature = "internal_error_panic")]
     panic!("Unexpected Vulkan error: {_err:?}");
 
+    // DIAGNOSTIC (not for merge): name the Vulkan result and the call.
+    log::error!(
+        "Unexpected Vulkan error {_err:?}\n{}",
+        std::backtrace::Backtrace::force_capture()
+    );
+
     #[allow(unreachable_code)]
     crate::DeviceError::Unexpected
 }
