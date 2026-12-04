@@ -910,6 +910,10 @@ struct ResourceIdentity<T> {
     _phantom: PhantomData<T>,
 }
 
+/// Recordings a cached framebuffer survives unused (see
+/// `CommandEncoder::framebuffers`).
+const FRAMEBUFFER_RETENTION: u64 = 16;
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct FramebufferKey {
     raw_pass: vk::RenderPass,
@@ -986,7 +990,14 @@ pub struct CommandEncoder {
     /// the given pool & location.
     end_of_pass_timer_query: Option<(vk::QueryPool, u32)>,
 
-    framebuffers: FastHashMap<FramebufferKey, vk::Framebuffer>,
+    /// Each framebuffer with the recording it was last used in. Kept across
+    /// resets: keys hold attachment identities, which are never reused, so a
+    /// key never matches a later view that reuses a destroyed one's handle.
+    /// A framebuffer unused for `FRAMEBUFFER_RETENTION` recordings is
+    /// destroyed at a reset, once this encoder's command buffers completed.
+    framebuffers: FastHashMap<FramebufferKey, (vk::Framebuffer, u64)>,
+    /// Resets of this encoder so far.
+    recordings: u64,
     temp_texture_views: FastHashMap<TempTextureViewKey, IdentifiedTextureView>,
 
     counters: Arc<wgt::HalCounters>,
@@ -1013,7 +1024,7 @@ impl Drop for CommandEncoder {
             self.device.raw.destroy_command_pool(self.raw, None);
         }
 
-        for (_, fb) in self.framebuffers.drain() {
+        for (_, (fb, _)) in self.framebuffers.drain() {
             unsafe { self.device.raw.destroy_framebuffer(fb, None) };
         }
 
