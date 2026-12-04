@@ -56,8 +56,13 @@ impl super::CommandEncoder {
         &mut self,
         key: super::FramebufferKey,
     ) -> Result<vk::Framebuffer, crate::DeviceError> {
+        let recording = self.recordings;
         Ok(match self.framebuffers.entry(key) {
-            Entry::Occupied(e) => *e.get(),
+            Entry::Occupied(mut e) => {
+                let (framebuffer, last_used) = e.get_mut();
+                *last_used = recording;
+                *framebuffer
+            }
             Entry::Vacant(e) => {
                 let super::FramebufferKey {
                     raw_pass,
@@ -74,7 +79,7 @@ impl super::CommandEncoder {
                     .attachments(attachment_views);
 
                 let raw = unsafe { self.device.raw.create_framebuffer(&vk_info, None).unwrap() };
-                *e.insert(raw)
+                e.insert((raw, recording)).0
             }
         })
     }
@@ -180,10 +185,21 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.free
             .extend(cmd_bufs.into_iter().map(|cmd_buf| cmd_buf.raw));
         self.free.append(&mut self.discarded);
-        // Delete framebuffers from the framebuffer cache
-        for (_, framebuffer) in self.framebuffers.drain() {
-            unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
-        }
+        // Every command buffer of this encoder has completed, so its
+        // framebuffers may go. Keep the ones used in the last
+        // `FRAMEBUFFER_RETENTION` recordings: re-creating every framebuffer
+        // each frame costs milliseconds on some drivers (PowerVR GE8320:
+        // ~10 ms/frame in `vkDestroyFramebuffer`).
+        let oldest_kept = self.recordings.saturating_sub(super::FRAMEBUFFER_RETENTION);
+        let device = &self.device;
+        self.framebuffers.retain(|_, &mut (framebuffer, last_used)| {
+            let keep = last_used >= oldest_kept;
+            if !keep {
+                unsafe { device.raw.destroy_framebuffer(framebuffer, None) };
+            }
+            keep
+        });
+        self.recordings += 1;
         let _ = unsafe {
             self.device
                 .raw
