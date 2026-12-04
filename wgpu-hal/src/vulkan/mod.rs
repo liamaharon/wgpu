@@ -12,10 +12,12 @@ We cope with this requirement by the combination of the following ways:
 
 Render passes are cached on the device and kept forever.
 
-Framebuffers are also cached on the device, but they are removed when
-any of the image views (they have) gets removed.
-If Vulkan supports image-less framebuffers,
-then the actual views are excluded from the framebuffer key.
+Framebuffers are cached per command encoder, keyed by render pass, extent
+and attachment identities, and kept across encoder resets. One unused for
+`FRAMEBUFFER_RETENTION` resets of its encoder is destroyed at the next reset;
+the rest go when the encoder drops. A framebuffer may outlive its image views
+(legal, as it is never used again): an encoder that sits idle in the pool keeps
+its framebuffers until it is next reset or dropped.
 
 ## Fences
 
@@ -487,8 +489,8 @@ struct DeviceShared {
     sampler_cache: Mutex<sampler::SamplerCache>,
     memory_allocations_counter: InternalCounter,
 
-    /// Because we have cached framebuffers which are not deleted from until
-    /// the device is destroyed, if the implementation of vulkan re-uses handles
+    /// Because cached framebuffers can outlive the views they were made
+    /// from, if the implementation of vulkan re-uses handles
     /// we need some way to differentiate between the old handle and the new handle.
     /// This factory allows us to have a dedicated identity value for each texture.
     texture_identity_factory: ResourceIdentityFactory<vk::Image>,
@@ -910,8 +912,8 @@ struct ResourceIdentity<T> {
     _phantom: PhantomData<T>,
 }
 
-/// Recordings a cached framebuffer survives unused (see
-/// `CommandEncoder::framebuffers`).
+/// Resets of its encoder a cached framebuffer survives unused: it is destroyed
+/// at the reset after that (see `CommandEncoder::framebuffers`).
 const FRAMEBUFFER_RETENTION: u64 = 16;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -993,8 +995,9 @@ pub struct CommandEncoder {
     /// Each framebuffer with the recording it was last used in. Kept across
     /// resets: keys hold attachment identities, which are never reused, so a
     /// key never matches a later view that reuses a destroyed one's handle.
-    /// A framebuffer unused for `FRAMEBUFFER_RETENTION` recordings is
-    /// destroyed at a reset, once this encoder's command buffers completed.
+    /// A framebuffer unused for `FRAMEBUFFER_RETENTION` resets is destroyed
+    /// at the next reset, once this encoder's command buffers completed; an
+    /// encoder idle in the pool keeps its framebuffers until then.
     framebuffers: FastHashMap<FramebufferKey, (vk::Framebuffer, u64)>,
     /// Resets of this encoder so far.
     recordings: u64,
