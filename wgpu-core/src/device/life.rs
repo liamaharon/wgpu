@@ -317,7 +317,7 @@ impl LifetimeTracker {
                 // This involves actually decrementing the ref count of all command buffer
                 // resources, so can be _very_ expensive.
                 profiling::scope!("drop command buffer trackers");
-                drop_encoder_in_flight(encoder);
+                encoder.release();
             }
             work_done_closures.extend(a.work_done_closures);
         }
@@ -407,43 +407,4 @@ impl LifetimeTracker {
         }
         pending_callbacks
     }
-}
-
-/// Drops a finished submission's encoder: its trackers (a reference on every
-/// resource it used), its temporary resources, and the raw encoder, reset and
-/// returned to the device's pool.
-///
-/// On Android that happens on a helper thread, off the thread that polls the
-/// device (Bevy's render thread). There it took 4.5 ms of a Moto G22's frame
-/// on average and 11-13 ms in spikes; moving it raised the offline demo's
-/// median frame rate 2.4% and its 5th percentile 11%. Nothing waits for the
-/// drop: the encoder holds its device, and every resource it frees is freed
-/// by reference count, as a drop on any thread would. Elsewhere, where it was
-/// not measured, the encoder is dropped in place.
-fn drop_encoder_in_flight(encoder: EncoderInFlight) {
-    #[cfg(all(feature = "std", target_os = "android"))]
-    {
-        use std::sync::{mpsc, OnceLock};
-
-        static DROPPER: OnceLock<Option<mpsc::Sender<EncoderInFlight>>> = OnceLock::new();
-        let dropper = DROPPER.get_or_init(|| {
-            let (sender, receiver) = mpsc::channel::<EncoderInFlight>();
-            std::thread::Builder::new()
-                .name("wgpu-encoder-drop".into())
-                .spawn(move || receiver.into_iter().for_each(drop))
-                .ok()
-                .map(|_| sender)
-        });
-        // Without the thread (it failed to start, or has gone), drop in place.
-        let encoder = match dropper {
-            Some(sender) => match sender.send(encoder) {
-                Ok(()) => return,
-                Err(mpsc::SendError(encoder)) => encoder,
-            },
-            None => encoder,
-        };
-        drop(encoder);
-    }
-    #[cfg(not(all(feature = "std", target_os = "android")))]
-    drop(encoder);
 }

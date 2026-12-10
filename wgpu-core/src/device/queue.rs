@@ -294,6 +294,73 @@ pub(crate) struct EncoderInFlight {
     pub(crate) pending_blas_s: FastHashMap<TrackerIndex, Arc<Blas>>,
 }
 
+impl EncoderInFlight {
+    /// Drops a finished submission's encoder: its trackers (a reference on
+    /// every resource it used), its temporary resources, and the raw
+    /// encoder, reset and returned to the device's pool.
+    ///
+    /// On Android with Vulkan that happens on a helper thread, off the thread
+    /// that polls the device (Bevy's render thread), where it can take
+    /// milliseconds a frame. The encoder holds its device, and the GPU is
+    /// done with everything it frees. A blocking poll waits for the helper
+    /// ([`flush_released_encoders`]), so its caller still sees them freed.
+    pub(crate) fn release(self) {
+        #[cfg(all(feature = "std", target_os = "android"))]
+        if self.inner.device.backend() == wgt::Backend::Vulkan {
+            if let Some(releaser) = encoder_releaser() {
+                // Full or gone: drop it here.
+                let _ = releaser.try_send(ReleaseJob::Drop(Box::new(self)));
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "std", target_os = "android"))]
+enum ReleaseJob {
+    Drop(Box<EncoderInFlight>),
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+#[cfg(all(feature = "std", target_os = "android"))]
+static ENCODER_RELEASER: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<ReleaseJob>>> =
+    std::sync::OnceLock::new();
+
+/// The helper thread's queue, `None` if the thread could not start.
+#[cfg(all(feature = "std", target_os = "android"))]
+fn encoder_releaser() -> Option<&'static std::sync::mpsc::SyncSender<ReleaseJob>> {
+    ENCODER_RELEASER
+        .get_or_init(|| {
+            // A few frames' submissions; past that the poller drops in place.
+            let (sender, jobs) = std::sync::mpsc::sync_channel::<ReleaseJob>(16);
+            std::thread::Builder::new()
+                .name("wgpu-encoder-drop".into())
+                .spawn(move || {
+                    for job in jobs {
+                        match job {
+                            ReleaseJob::Drop(encoder) => drop(encoder),
+                            ReleaseJob::Flush(done) => {
+                                let _ = done.send(());
+                            }
+                        }
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        })
+        .as_ref()
+}
+
+/// Waits until every encoder handed to the helper thread so far is dropped.
+pub(crate) fn flush_released_encoders() {
+    #[cfg(all(feature = "std", target_os = "android"))]
+    if let Some(Some(releaser)) = ENCODER_RELEASER.get() {
+        let (done, flushed) = std::sync::mpsc::sync_channel(1);
+        if releaser.send(ReleaseJob::Flush(done)).is_ok() {
+            let _ = flushed.recv();
+        }
+    }
+}
+
 /// A private command encoder for writes made directly on the device
 /// or queue.
 ///

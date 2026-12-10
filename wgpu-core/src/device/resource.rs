@@ -931,6 +931,9 @@ impl Device {
         } else {
             drop(snatch_guard);
         };
+        if wait_submission_index.is_some() {
+            super::queue::flush_released_encoders();
+        }
 
         // Based on the queue empty status, and the current finished submission index, determine
         // the result of the poll.
@@ -4885,6 +4888,7 @@ impl Device {
                     "wait_for_submit is not expected to work with closures"
                 );
             }
+            super::queue::flush_released_encoders();
         }
         Ok(())
     }
