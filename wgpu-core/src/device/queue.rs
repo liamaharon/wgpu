@@ -237,6 +237,9 @@ impl Drop for Queue {
         let (submission_closures, mapping_closures, blas_compact_ready_closures, queue_empty) =
             self.maintain(last_successful_submission_index, &snatch_guard);
         drop(snatch_guard);
+        // The device may go with this queue: drop its last encoders here, not
+        // on the helper later.
+        flush_released_encoders();
 
         assert!(queue_empty);
 
@@ -322,6 +325,9 @@ enum ReleaseJob {
 }
 
 #[cfg(all(feature = "std", target_os = "android"))]
+const ENCODER_RELEASER_THREAD: &str = "wgpu-encoder-drop";
+
+#[cfg(all(feature = "std", target_os = "android"))]
 static ENCODER_RELEASER: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<ReleaseJob>>> =
     std::sync::OnceLock::new();
 
@@ -333,7 +339,7 @@ fn encoder_releaser() -> Option<&'static std::sync::mpsc::SyncSender<ReleaseJob>
             // A few frames' submissions; past that the poller drops in place.
             let (sender, jobs) = std::sync::mpsc::sync_channel::<ReleaseJob>(16);
             std::thread::Builder::new()
-                .name("wgpu-encoder-drop".into())
+                .name(ENCODER_RELEASER_THREAD.into())
                 .spawn(move || {
                     for job in jobs {
                         match job {
@@ -351,9 +357,15 @@ fn encoder_releaser() -> Option<&'static std::sync::mpsc::SyncSender<ReleaseJob>
 }
 
 /// Waits until every encoder handed to the helper thread so far is dropped.
+///
+/// Does nothing on the helper itself, which would wait on its own queue: a
+/// drop there can run a resource's `DropCallback`, and that may poll.
 pub(crate) fn flush_released_encoders() {
     #[cfg(all(feature = "std", target_os = "android"))]
     if let Some(Some(releaser)) = ENCODER_RELEASER.get() {
+        if std::thread::current().name() == Some(ENCODER_RELEASER_THREAD) {
+            return;
+        }
         let (done, flushed) = std::sync::mpsc::sync_channel(1);
         if releaser.send(ReleaseJob::Flush(done)).is_ok() {
             let _ = flushed.recv();

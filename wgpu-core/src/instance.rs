@@ -663,7 +663,10 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        if let Some(present) = self.presentation.lock().take() {
+        let present = self.presentation.lock().take();
+        if let Some(present) = present {
+            // Finished frames' views of the swapchain images go before it does.
+            crate::device::queue::flush_released_encoders();
             for (&backend, surface) in &self.surface_per_backend {
                 if backend == present.device.backend() {
                     unsafe { surface.unconfigure(present.device.raw()) };
