@@ -2399,12 +2399,19 @@ impl super::Instance {
         let private_caps = super::PrivateCapabilities {
             image_view_usage: phd_capabilities.device_api_version >= vk::API_VERSION_1_1
                 || phd_capabilities.supports_extension(khr::maintenance2::NAME),
-            timeline_semaphores: match phd_features.timeline_semaphore {
-                Some(features) => features.timeline_semaphore == vk::TRUE,
-                None => phd_features
-                    .timeline_semaphore
-                    .is_some_and(|ext| ext.timeline_semaphore != 0),
-            },
+            // Imagination's post-Rogue drivers (D-Series on the Pixel 10,
+            // driver 24.3) segfault inside `vkQueueSubmit` on the first submit
+            // that signals a timeline semaphore next to the swapchain's binary
+            // semaphores. The fence pool works, so leave timelines off there.
+            // Rogue parts (e.g. GE8320) run timelines without trouble.
+            timeline_semaphores: !(info.vendor == db::imgtec::VENDOR
+                && !info.name.contains("Rogue"))
+                && match phd_features.timeline_semaphore {
+                    Some(features) => features.timeline_semaphore == vk::TRUE,
+                    None => phd_features
+                        .timeline_semaphore
+                        .is_some_and(|ext| ext.timeline_semaphore != 0),
+                },
             texture_d24: supports_format(
                 &self.shared.raw,
                 phd,
