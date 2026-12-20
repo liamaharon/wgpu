@@ -1288,12 +1288,28 @@ impl WebBuffer {
         let mut mapping = self.mapping.borrow_mut();
         let range = mapping.range.clone();
         let array_buffer = mapping.mapped_buffer.get_or_insert_with(|| {
-            self.inner
-                .get_mapped_range_with_f64_and_f64(
-                    range.start as f64,
-                    (range.end - range.start) as f64,
-                )
-                .unwrap()
+            let len = range.end - range.start;
+            let mapped = self
+                .inner
+                .get_mapped_range_with_f64_and_f64(range.start as f64, len as f64)
+                .unwrap();
+            // Safari before WebKit 328856@main (December 2026) returns an empty
+            // `ArrayBuffer` for a `mappedAtCreation` buffer it holds no memory
+            // for (a lost device, a failed allocation) instead of one of the
+            // mapped length, and a view past its end throws out of wasm in the
+            // middle of the frame. The spec gives every mapping a buffer of
+            // its full length, so stand one in: writes to it go nowhere, as
+            // they would to the missing buffer, and the device reports the
+            // loss or allocation failure through its own error path.
+            if u64::from(mapped.byte_length()) < len {
+                log::warn!(
+                    "getMappedRange returned {} bytes for a {len}-byte mapping; using a stand-in buffer",
+                    mapped.byte_length()
+                );
+                js_sys::ArrayBuffer::new(len as u32)
+            } else {
+                mapped
+            }
         });
         js_sys::Uint8Array::new_with_byte_offset_and_length(
             array_buffer,
